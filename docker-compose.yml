@@ -23,6 +23,8 @@ services:
       # Local dev is plain http; production keeps the Secure cookie default.
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       SIGNUP_MODE: ${SIGNUP_MODE:-open}
+      PASSWORD_HASH_CONCURRENCY: ${PASSWORD_HASH_CONCURRENCY:-2}
+      PASSWORD_HASH_TIMEOUT_SECONDS: ${PASSWORD_HASH_TIMEOUT_SECONDS:-30}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     depends_on:
