@@ -1,0 +1,205 @@
+name: Release
+
+# On a v* tag: run the checks, build the backend image for linux/amd64 and boot-test it against
+# Postgres. The image is pushed only when the REGISTRY and IMAGE_NAME repo variables are set
+# (e.g. REGISTRY=ghcr.io, IMAGE_NAME=<owner>/vibepad-backend). Registries other than GHCR also need
+# the REGISTRY_USERNAME and REGISTRY_PASSWORD secrets; GHCR uses the built-in GITHUB_TOKEN.
+#
+# Optional deploy hook: if the DISPATCH_REPO repo variable is set (owner/repo), a final job fires
+# repository_dispatch (event_type "release", payload {tag, sha}) on that repo, using a short-lived
+# token from a GitHub App installed there (RELEASE_APP_CLIENT_ID variable, RELEASE_APP_PRIVATE_KEY
+# secret). Without DISPATCH_REPO the job is skipped. See docs/self-hosting.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: notes
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: notes
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U notes -d notes"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      # Also runs the invite race test against real Postgres (tests/test_invite_concurrency.py).
+      TEST_DATABASE_URL: postgresql+psycopg://notes:ci-only-password@localhost:5432/notes
+    steps:
+      - name: Validate tag
+        working-directory: .
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release tags must look like v1.2.3 or v1.2.3-rc.1, got '$TAG'"; exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+
+  image:
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # only used when pushing to GHCR
+    env:
+      REGISTRY: ${{ vars.REGISTRY }}
+      IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build backend image (linux/amd64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: backend
+          platforms: linux/amd64
+          load: true
+          push: false
+          provenance: false
+          tags: vibepad-backend:release-test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Boot test against Postgres
+        run: |
+          set -euo pipefail
+          docker network create release-test
+          docker run -d --name db --network release-test \
+            -e POSTGRES_USER=notes -e POSTGRES_PASSWORD=ci-only-password -e POSTGRES_DB=notes \
+            postgres:18-alpine
+          for _ in $(seq 1 30); do
+            docker exec db pg_isready -U notes -d notes >/dev/null 2>&1 && break
+            sleep 2
+          done
+          docker run -d --name backend --network release-test -p 127.0.0.1:8000:8000 \
+            -e DATABASE_URL=postgresql+psycopg://notes:ci-only-password@db:5432/notes \
+            -e CORS_ORIGINS=https://app.example.com \
+            vibepad-backend:release-test
+          # The image runs `alembic upgrade head` on start, so this also checks every migration
+          # against Postgres 18.
+          for _ in $(seq 1 30); do
+            if curl -fsS --max-time 3 http://localhost:8000/health; then
+              echo; echo "Backend healthy"
+              code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/auth/me)
+              [[ "$code" == "401" ]] || { echo "::error::/auth/me returned $code, expected 401"; exit 1; }
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Backend image did not become healthy"
+          docker logs backend || true
+          exit 1
+
+      - name: Log in to registry
+        if: env.REGISTRY != '' && env.IMAGE_NAME != ''
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME || github.actor }}
+          password: ${{ secrets.REGISTRY_PASSWORD || secrets.GITHUB_TOKEN }}
+
+      - name: Push backend image
+        if: env.REGISTRY != '' && env.IMAGE_NAME != ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: backend
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.TAG }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.TAG }}
+            org.opencontainers.image.licenses=MIT
+          cache-from: type=gha
+
+      - name: Skip push
+        if: env.REGISTRY == '' || env.IMAGE_NAME == ''
+        run: echo "REGISTRY and/or IMAGE_NAME not set; built and tested only, nothing pushed."
+
+  dispatch:
+    needs: image
+    # Optional: runs only when the DISPATCH_REPO variable is set; forks without it skip cleanly.
+    if: vars.DISPATCH_REPO != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Parse DISPATCH_REPO
+        id: target
+        env:
+          DISPATCH_REPO: ${{ vars.DISPATCH_REPO }}
+        run: |
+          if [[ ! "$DISPATCH_REPO" =~ ^([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)$ ]]; then
+            echo "::error::DISPATCH_REPO must be owner/repo, got '$DISPATCH_REPO'"; exit 1
+          fi
+          echo "owner=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          echo "repo=${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+
+      - name: Mint a short-lived GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ steps.target.outputs.owner }}
+          repositories: ${{ steps.target.outputs.repo }}
+          permission-contents: write
+
+      - name: Trigger deploy
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          DISPATCH_REPO: ${{ vars.DISPATCH_REPO }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          gh api --method POST "repos/$DISPATCH_REPO/dispatches" \
+            -f event_type=release \
+            -f "client_payload[tag]=$TAG" \
+            -f "client_payload[sha]=$SHA"
+          echo "Dispatched release $TAG ($SHA) to $DISPATCH_REPO"

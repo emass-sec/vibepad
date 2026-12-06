@@ -1,0 +1,58 @@
+# Production stack for self-hosting VibePad on any Linux host with Docker.
+# See docs/self-hosting.md. Run from the directory holding this file and your .env:
+#
+#   docker compose --env-file .env -f docker-compose.selfhost.yml up -d
+#
+# Required in .env:
+#   BACKEND_IMAGE      full image reference in any OCI registry, ideally pinned by digest,
+#                      e.g. ghcr.io/you/vibepad-backend@sha256:...
+#   CORS_ORIGINS       your frontend origin(s), comma-separated, e.g. https://app.example.com (never *)
+#   TUNNEL_TOKEN       token of your remotely managed Cloudflare Tunnel
+#   POSTGRES_PASSWORD  database password; use URL-safe characters (e.g. `openssl rand -hex 32`),
+#                      because it is also embedded in DATABASE_URL below
+# Optional:
+#   SIGNUP_MODE        open | invite | closed (default: invite)
+name: vibepad
+
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: notes
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: notes
+    volumes:
+      - pgdata18:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notes -d notes"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+      start_interval: 2s
+
+  backend:
+    image: ${BACKEND_IMAGE:?set BACKEND_IMAGE in .env}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://notes:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/notes
+      CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS in .env}
+      SIGNUP_MODE: ${SIGNUP_MODE:-invite}
+    # Only reachable from the host itself; cloudflared forwards public traffic to it.
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.2
+    restart: unless-stopped
+    network_mode: host
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN in .env}
+
+volumes:
+  pgdata18:
