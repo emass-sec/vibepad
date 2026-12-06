@@ -12,6 +12,8 @@
 #                      because it is also embedded in DATABASE_URL below
 # Optional:
 #   SIGNUP_MODE        open | invite | closed (default: invite)
+#   PASSWORD_HASH_CONCURRENCY      max password hashes (64 MiB each) running at once (default: 2)
+#   PASSWORD_HASH_TIMEOUT_SECONDS  wait for a hashing slot before answering 503 (default: 30)
 name: vibepad
 
 services:
@@ -39,6 +41,8 @@ services:
       DATABASE_URL: postgresql+psycopg://notes:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/notes
       CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS in .env}
       SIGNUP_MODE: ${SIGNUP_MODE:-invite}
+      PASSWORD_HASH_CONCURRENCY: ${PASSWORD_HASH_CONCURRENCY:-2}
+      PASSWORD_HASH_TIMEOUT_SECONDS: ${PASSWORD_HASH_TIMEOUT_SECONDS:-30}
     # Only reachable from the host itself; cloudflared forwards public traffic to it.
     ports:
       - "127.0.0.1:8000:8000"

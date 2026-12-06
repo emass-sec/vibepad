@@ -14,6 +14,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import Note, User
 from app.schemas import NoteCreate, NoteRead, NoteUpdate, SharedNotePage, SharedNoteRead
+from app.security import PasswordHashBusy
 
 DbSession = Annotated[Session, Depends(get_db)]
 
@@ -30,6 +31,20 @@ async def validation_error(_: Request, exc: RequestValidationError) -> JSONRespo
         {k: v for k, v in e.items() if k not in ("input", "ctx", "url")} for e in exc.errors()
     ]
     return JSONResponse({"detail": errors}, status_code=status.HTTP_422_UNPROCESSABLE_CONTENT)
+
+
+# Seconds a client is told to wait after a 503 from a saturated password hasher.
+PASSWORD_HASH_BUSY_RETRY_AFTER = 5
+
+
+@app.exception_handler(PasswordHashBusy)
+async def password_hash_busy(_: Request, __: PasswordHashBusy) -> JSONResponse:
+    # Raised by login/signup when every hashing slot stayed busy for the whole timeout.
+    return JSONResponse(
+        {"detail": "The server is busy. Please try again in a few seconds."},
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        headers={"Retry-After": str(PASSWORD_HASH_BUSY_RETRY_AFTER)},
+    )
 
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}

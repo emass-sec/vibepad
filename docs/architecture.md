@@ -71,6 +71,11 @@ notes are readable by every signed-in user, and only there:
 Users sign up with just a username and password (no email or personal details; the
 password must be 6-128 characters), subject to the signup mode below. Passwords are hashed with argon2id.
 
+- Hashing is bounded per process: at most `PASSWORD_HASH_CONCURRENCY` (default 2) argon2 hashes
+  run at once (a `threading.BoundedSemaphore` in `app/security.py`), so a burst of logins queues
+  instead of exhausting memory. A request that waits longer than `PASSWORD_HASH_TIMEOUT_SECONDS`
+  (default 30) for a slot gets `503` with `Retry-After` and is not counted as a failed login.
+
 - Sessions are stored server-side in Postgres (`sessions` table, keyed by a SHA-256
   of the token). The browser gets an `HttpOnly; Secure; SameSite=Lax` cookie named
   `session` that lasts 7 days; logout deletes the row.

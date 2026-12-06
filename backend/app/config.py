@@ -1,5 +1,6 @@
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,6 +18,11 @@ class Settings(BaseSettings):
     login_max_failures: int = 5
     login_window_minutes: int = 10
     signup_max_per_hour: int = 10
+    # Each argon2 hash takes 64 MiB and a full CPU core for a moment. Cap how many run at once so
+    # a burst of logins queues instead of pushing a small host into swap. A request that waits
+    # longer than the timeout for a slot gets 503 + Retry-After instead of hashing.
+    password_hash_concurrency: int = Field(default=2, ge=1)
+    password_hash_timeout_seconds: float = Field(default=30, gt=0)
 
     @property
     def cors_origin_list(self) -> list[str]:

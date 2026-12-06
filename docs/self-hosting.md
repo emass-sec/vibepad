@@ -81,6 +81,14 @@ sudo chmod 600 /opt/vibepad/.env
 Keep `.env` out of version control. `POSTGRES_PASSWORD` is embedded in the database URL, so stick
 to URL-safe characters.
 
+Optional settings for password hashing (argon2 uses 64 MiB and a CPU core for each login, signup
+or password reset):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PASSWORD_HASH_CONCURRENCY` | `2` | At most this many hashes run at once; further logins wait for a free slot. Keep `concurrency × 64 MiB` well inside free RAM. On a 1 GB VM, 2 keeps a burst of logins out of swap. |
+| `PASSWORD_HASH_TIMEOUT_SECONDS` | `30` | How long a request waits for a slot. After that it gets `503` with `Retry-After` instead of hashing. Keep it below your proxy's origin timeout (Cloudflare: 100 s). |
+
 ## 4. Start the stack
 
 ```bash

@@ -18,7 +18,7 @@ from sqlalchemy import delete, select
 from app.database import SessionLocal
 from app.models import AuthSession, User
 from app.schemas import validate_password_length
-from app.security import hash_password
+from app.security import PasswordHashBusy, hash_password
 
 # Reads one secret from the terminal without echoing it: prompt_fn(prompt_text) -> str.
 PromptFn = Callable[[str], str]
@@ -59,7 +59,11 @@ def set_password(username: str, prompt: PromptFn) -> int:
             print(f"error: {e.message()}; nothing changed", file=sys.stderr)
             return 1
 
-        user.password_hash = hash_password(password)
+        try:
+            user.password_hash = hash_password(password)
+        except PasswordHashBusy:
+            print("error: password hashing is busy; try again; nothing changed", file=sys.stderr)
+            return 1
         result = db.execute(delete(AuthSession).where(AuthSession.user_id == user.id))
         db.commit()
     print(f"Password updated for {username}; signed out {result.rowcount} session(s)")
