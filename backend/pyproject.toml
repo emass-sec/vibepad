@@ -7,7 +7,7 @@ dependencies = [
     "argon2-cffi>=25.1.0",
     "fastapi>=0.165.1",
     "psycopg[binary]>=3.3.9",
-    "pydantic-settings>=2.16.2",
+    "pydantic-settings>=2.16.4",
     "sqlalchemy>=2.1.9",
     "uvicorn[standard]>=0.55.0",
 ]
