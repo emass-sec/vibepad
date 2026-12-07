@@ -5,7 +5,7 @@ requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.20.1",
     "argon2-cffi>=25.1.0",
-    "fastapi>=0.162.0",
+    "fastapi>=0.165.1",
     "psycopg[binary]>=3.3.9",
     "pydantic-settings>=2.16.2",
     "sqlalchemy>=2.1.9",
