@@ -33,6 +33,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
 
   # Self-host production stack (deploy/docker-compose.selfhost.yml: postgres, pinned cloudflared).
   # A Postgres MAJOR bump is not a tag change (see docs/self-hosting.md): never merge one as-is.
